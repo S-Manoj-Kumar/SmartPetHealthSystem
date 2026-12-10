@@ -16,25 +16,69 @@
 
         <hr><br>
 
-        <h3>🐶 Leo</h3>
-        <p>Rabies Vaccine - Completed</p>
-        <p>DHPP Vaccine - Completed</p>
+        {% if records %}
+
+            {% for record in records %}
+
+                <div class="pet-item" style="flex-direction: column; align-items: flex-start; text-align: left; gap: 6px; margin-bottom: 12px;">
+
+                    <h3>💉 {{ record.vaccine_name }}</h3>
+
+                    <p>
+                        <strong>Pet:</strong>
+                        <a href="{{ url_for('pet_profile', pet_id=record.pet_id) }}">{{ record.name }}</a>
+                        ({{ record.pet_id }})
+                    </p>
+
+                    <p>
+                        <strong>Date Administered:</strong>
+                        {{ record.date_given }}
+                    </p>
+
+                    {% if record.next_due_date %}
+                    <p>
+                        <strong>Next Due Date:</strong>
+                        {{ record.next_due_date }}
+                    </p>
+                    {% endif %}
+
+                    {% if record.veterinarian %}
+                    <p>
+                        <strong>Veterinarian:</strong>
+                        {{ record.veterinarian }}
+                    </p>
+                    {% endif %}
+
+                    {% if record.notes %}
+                    <p>
+                        <strong>Notes:</strong>
+                        {{ record.notes }}
+                    </p>
+                    {% endif %}
+
+                </div>
+
+            {% endfor %}
+
+        {% else %}
+
+            <div class="empty-state compact">
+
+                <div class="empty-icon">💉</div>
+
+                <h3>No vaccination records yet</h3>
+
+                <p>
+                    Vaccination records added to pet profiles will appear here.
+                </p>
+
+            </div>
+
+        {% endif %}
 
         <br>
 
-        <h3>🐶 Bruno</h3>
-        <p>Rabies Vaccine - Completed</p>
-        <p>DHPP Vaccine - Completed</p>
-
-        <br>
-
-        <h3>🐶 Rocky</h3>
-        <p>Booster Vaccine - Due</p>
-        <p>Due Date: 20 July 2026</p>
-
-        <br><br>
-
-        <a href="/" class="register-btn">
+        <a href="{{ url_for('home') }}" class="register-btn">
             Back To Dashboard
         </a>
 

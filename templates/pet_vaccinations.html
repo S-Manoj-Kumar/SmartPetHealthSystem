@@ -8,6 +8,42 @@
     <link rel="stylesheet"
           href="{{ url_for('static', filename='style.css') }}">
 
+    <style>
+        .vaccination-record-card {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 6px;
+            text-align: left;
+            padding: 14px 16px;
+            margin-bottom: 12px;
+            background: #F9F6F0;
+            border: 1px solid var(--border-light);
+            border-radius: 13px;
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        .vaccination-record-card h3 {
+            color: var(--forest-deep);
+            font-size: 15px;
+            font-weight: 700;
+            margin-bottom: 4px;
+            overflow-wrap: break-word;
+            width: 100%;
+        }
+
+        .vaccination-record-card p {
+            color: var(--text-soft);
+            font-size: 13px;
+            line-height: 1.5;
+            margin: 0;
+            width: 100%;
+            overflow-wrap: break-word;
+            word-break: break-word;
+        }
+    </style>
+
 </head>
 
 <body>
@@ -37,7 +73,7 @@
 
             {% for record in records %}
 
-                <div class="pet-item">
+                <div class="vaccination-record-card">
 
                     <h3>💉 {{ record.vaccine_name }}</h3>
 
@@ -85,6 +121,12 @@
 
         <h2>➕ Add Vaccination</h2>
 
+        {% if error %}
+        <div role="alert" style="background: var(--warning-soft); color: var(--warning); border: 1px solid var(--clay); border-radius: 9px; padding: 10px 12px; margin-bottom: 12px; text-align: left; font-size: 13px; font-weight: 600;">
+            {{ error }}
+        </div>
+        {% endif %}
+
         <form method="POST">
 
             <label>Vaccine Name</label>
@@ -93,6 +135,7 @@
                 type="text"
                 name="vaccine_name"
                 placeholder="Example: Rabies"
+                value="{{ form_data.vaccine_name if form_data else '' }}"
                 required
             >
 
@@ -104,6 +147,7 @@
             <input
                 type="date"
                 name="date_given"
+                value="{{ form_data.date_given if form_data else '' }}"
                 required
             >
 
@@ -115,6 +159,7 @@
             <input
                 type="date"
                 name="next_due_date"
+                value="{{ form_data.next_due_date if form_data else '' }}"
             >
 
             <br><br>
@@ -126,6 +171,7 @@
                 type="text"
                 name="veterinarian"
                 placeholder="Veterinarian name"
+                value="{{ form_data.veterinarian if form_data else '' }}"
             >
 
             <br><br>
@@ -137,7 +183,7 @@
                 name="notes"
                 placeholder="Additional vaccination notes"
                 rows="4"
-            ></textarea>
+            >{{ form_data.notes if form_data else '' }}</textarea>
 
             <br><br>
 

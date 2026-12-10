@@ -171,6 +171,12 @@
 
         <h2>➕ Add Treatment</h2>
 
+        {% if error %}
+        <div role="alert" style="background: var(--warning-soft); color: var(--warning); border: 1px solid var(--clay); border-radius: 9px; padding: 10px 12px; margin-bottom: 12px; text-align: left; font-size: 13px; font-weight: 600;">
+            {{ error }}
+        </div>
+        {% endif %}
+
         <form method="POST">
 
             <div class="form-group">
@@ -184,6 +190,7 @@
                     id="treatment_name"
                     name="treatment_name"
                     placeholder="Example: Dental Cleaning"
+                    value="{{ form_data.treatment_name if form_data else '' }}"
                     required
                 >
 
@@ -200,6 +207,7 @@
                     type="date"
                     id="treatment_date"
                     name="treatment_date"
+                    value="{{ form_data.treatment_date if form_data else '' }}"
                     required
                 >
 
@@ -217,6 +225,7 @@
                     id="veterinarian"
                     name="veterinarian"
                     placeholder="Veterinarian name"
+                    value="{{ form_data.veterinarian if form_data else '' }}"
                 >
 
             </div>
@@ -232,7 +241,7 @@
                     id="notes"
                     name="notes"
                     placeholder="Describe the treatment or important observations..."
-                ></textarea>
+                >{{ form_data.notes if form_data else '' }}</textarea>
 
             </div>
 

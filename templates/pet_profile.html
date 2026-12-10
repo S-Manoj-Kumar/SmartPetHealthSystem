@@ -180,8 +180,7 @@
 
             <h2>Pet Identification QR</h2>
 
-            <img src="{{ url_for('static',
-                         filename='qrcodes/' + pet.pet_id + '.png') }}"
+            <img src="{{ url_for('pet_qr', pet_id=pet.pet_id) }}"
                  class="profile-qr">
 
             <p>

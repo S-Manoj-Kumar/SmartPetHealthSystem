@@ -1,6 +1,8 @@
 
-from flask import Flask, render_template, request, redirect, url_for, jsonify
+from flask import Flask, render_template, request, redirect, url_for, jsonify, send_file
+from werkzeug.middleware.proxy_fix import ProxyFix
 
+import io
 import os
 import qrcode
 import psycopg2
@@ -14,6 +16,7 @@ from zoneinfo import ZoneInfo
 load_dotenv()
 
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -156,7 +159,7 @@ def home():
         FROM reminders
         JOIN pets
         ON reminders.pet_id = pets.pet_id
-        ORDER BY reminder_date ASC
+        ORDER BY NULLIF(reminders.reminder_date, '') ASC NULLS LAST, reminders.id DESC
     """).fetchall()
 
     # Get latest activity record
@@ -252,30 +255,6 @@ def register():
         conn.commit()
         conn.close()
 
-        # Create QR folder
-        qr_folder = os.path.join(
-            "static",
-            "qrcodes"
-        )
-
-        os.makedirs(qr_folder, exist_ok=True)
-
-        # QR points to this pet's profile
-        profile_url = url_for(
-            "pet_profile",
-            pet_id=pet_id,
-            _external=True
-        )
-
-        qr = qrcode.make(profile_url)
-
-        qr_path = os.path.join(
-            qr_folder,
-            f"{pet_id}.png"
-        )
-
-        qr.save(qr_path)
-
         return redirect(
             url_for(
                 "pet_profile",
@@ -284,6 +263,40 @@ def register():
         )
 
     return render_template("register_pet.html")
+
+
+# -----------------------------
+# DYNAMIC PET QR CODE
+# -----------------------------
+
+@app.route("/qr/<pet_id>.png")
+def pet_qr(pet_id):
+
+    conn = get_db_connection()
+
+    try:
+        pet = conn.execute(
+            "SELECT pet_id FROM pets WHERE pet_id = ?",
+            (pet_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if pet is None:
+        return "Pet not found", 404
+
+    profile_url = url_for(
+        "pet_profile",
+        pet_id=pet["pet_id"],
+        _external=True
+    )
+
+    qr = qrcode.make(profile_url)
+    buffer = io.BytesIO()
+    qr.save(buffer, format="PNG")
+    buffer.seek(0)
+
+    return send_file(buffer, mimetype="image/png")
 
 
 # -----------------------------
@@ -333,6 +346,42 @@ def pet_profile(pet_id):
     )
 
 # -----------------------------
+# HEALTHCARE FORM VALIDATION HELPERS
+# -----------------------------
+
+def _parse_optional_date(raw_value, field_label):
+    """Strip and validate an optional YYYY-MM-DD date string."""
+    value = (raw_value or "").strip()
+    if not value:
+        return "", None, None
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        return value, None, f"{field_label} must be a valid date in YYYY-MM-DD format."
+    return value, parsed, None
+
+
+def _parse_required_date(raw_value, field_label):
+    """Strip and validate a required YYYY-MM-DD date string."""
+    value = (raw_value or "").strip()
+    if not value:
+        return "", None, f"{field_label} is required."
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        return value, None, f"{field_label} must be a valid date in YYYY-MM-DD format."
+    return value, parsed, None
+
+
+def _require_text(raw_value, field_label):
+    """Strip and require a non-empty text value."""
+    value = (raw_value or "").strip()
+    if not value:
+        return "", f"{field_label} is required and cannot be blank."
+    return value, None
+
+
+# -----------------------------
 # PET REMINDERS
 # -----------------------------
 
@@ -351,46 +400,57 @@ def pet_reminders(pet_id):
         conn.close()
         return "Pet not found", 404
 
+    error = None
+    form_data = {}
+
     # Add reminder
     if request.method == "POST":
 
-        reminder_type = request.form["reminder_type"]
-        reminder_date = request.form["reminder_date"]
-        description = request.form.get("description", "")
+        reminder_type, err = _require_text(request.form.get("reminder_type"), "Reminder type")
+        reminder_date, _, date_err = _parse_required_date(request.form.get("reminder_date"), "Reminder date")
+        description = (request.form.get("description") or "").strip()
 
-        conn.execute("""
-            INSERT INTO reminders
-            (
+        form_data = {
+            "reminder_type": reminder_type,
+            "reminder_date": reminder_date,
+            "description": description,
+        }
+        error = err or date_err
+
+        if not error:
+            conn.execute("""
+                INSERT INTO reminders
+                (
+                    pet_id,
+                    reminder_type,
+                    reminder_date,
+                    description
+                )
+                VALUES (?, ?, ?, ?)
+            """, (
                 pet_id,
                 reminder_type,
                 reminder_date,
                 description
-            )
-            VALUES (?, ?, ?, ?)
-        """, (
-            pet_id,
-            reminder_type,
-            reminder_date,
-            description
-        ))
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
+            conn.close()
 
-        # Redirect after POST so refresh doesn't duplicate the reminder
-        return redirect(
-            url_for(
-                "pet_reminders",
-                pet_id=pet_id
+            # Redirect after POST so refresh doesn't duplicate the reminder
+            return redirect(
+                url_for(
+                    "pet_reminders",
+                    pet_id=pet_id
+                )
             )
-        )
 
     # Get reminders for this pet
     reminders = conn.execute("""
         SELECT *
         FROM reminders
         WHERE pet_id = ?
-        ORDER BY reminder_date ASC
+        ORDER BY NULLIF(reminder_date, '') ASC NULLS LAST, id DESC
     """, (pet_id,)).fetchall()
 
         # Get latest activity record
@@ -415,8 +475,10 @@ def pet_reminders(pet_id):
         "reminders.html",
         pet=pet,
         reminders=reminders,
-        latest_activity=latest_activity
-    )
+        latest_activity=latest_activity,
+        error=error,
+        form_data=form_data
+    ), (400 if error else 200)
 
 # -----------------------------
 # OLD PROFILE LINK
@@ -458,7 +520,7 @@ def vaccinations():
         SELECT vaccinations.*, pets.name
         FROM vaccinations
         JOIN pets ON vaccinations.pet_id = pets.pet_id
-        ORDER BY vaccinations.id DESC
+        ORDER BY NULLIF(vaccinations.date_given, '') DESC NULLS LAST, vaccinations.id DESC
     """).fetchall()
 
     conn.close()
@@ -489,43 +551,67 @@ def pet_vaccinations(pet_id):
         conn.close()
         return "Pet not found", 404
 
+    error = None
+    form_data = {}
+
     # Add vaccination
     if request.method == "POST":
 
-        vaccine_name = request.form["vaccine_name"]
-        date_given = request.form["date_given"]
-        next_due_date = request.form.get("next_due_date", "")
-        veterinarian = request.form.get("veterinarian", "")
-        notes = request.form.get("notes", "")
+        vaccine_name, err = _require_text(request.form.get("vaccine_name"), "Vaccine name")
+        date_given, date_given_obj, given_err = _parse_required_date(request.form.get("date_given"), "Date given")
+        next_due_date, next_due_obj, due_err = _parse_optional_date(request.form.get("next_due_date"), "Next due date")
+        veterinarian = (request.form.get("veterinarian") or "").strip()
+        notes = (request.form.get("notes") or "").strip()
 
-        conn.execute("""
-            INSERT INTO vaccinations
-            (
+        form_data = {
+            "vaccine_name": vaccine_name,
+            "date_given": date_given,
+            "next_due_date": next_due_date,
+            "veterinarian": veterinarian,
+            "notes": notes,
+        }
+
+        error = err or given_err or due_err
+        if not error and date_given_obj and next_due_obj and next_due_obj < date_given_obj:
+            error = "Next due date cannot be earlier than the date administered."
+
+        if not error:
+            conn.execute("""
+                INSERT INTO vaccinations
+                (
+                    pet_id,
+                    vaccine_name,
+                    date_given,
+                    next_due_date,
+                    veterinarian,
+                    notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
                 pet_id,
                 vaccine_name,
                 date_given,
                 next_due_date,
                 veterinarian,
                 notes
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            pet_id,
-            vaccine_name,
-            date_given,
-            next_due_date,
-            veterinarian,
-            notes
-        ))
+            ))
 
-        conn.commit()
+            conn.commit()
+            conn.close()
+
+            return redirect(
+                url_for(
+                    "pet_vaccinations",
+                    pet_id=pet_id
+                )
+            )
 
     # Get vaccination records for this pet
     records = conn.execute("""
         SELECT *
         FROM vaccinations
         WHERE pet_id = ?
-        ORDER BY id DESC
+        ORDER BY NULLIF(date_given, '') DESC NULLS LAST, id DESC
     """, (pet_id,)).fetchall()
 
     conn.close()
@@ -533,8 +619,10 @@ def pet_vaccinations(pet_id):
     return render_template(
         "pet_vaccinations.html",
         pet=pet,
-        records=records
-    )
+        records=records,
+        error=error,
+        form_data=form_data
+    ), (400 if error else 200)
 # -----------------------------
 # PET MEDICATIONS
 # -----------------------------
@@ -554,19 +642,46 @@ def pet_medications(pet_id):
         conn.close()
         return "Pet not found", 404
 
+    error = None
+    form_data = {}
+
     # Add medication
     if request.method == "POST":
 
-        medicine_name = request.form["medicine_name"]
-        dosage = request.form.get("dosage", "")
-        start_date = request.form.get("start_date", "")
-        end_date = request.form.get("end_date", "")
-        veterinarian = request.form.get("veterinarian", "")
-        notes = request.form.get("notes", "")
+        medicine_name, err = _require_text(request.form.get("medicine_name"), "Medication name")
+        dosage = (request.form.get("dosage") or "").strip()
+        start_date, start_date_obj, start_err = _parse_optional_date(request.form.get("start_date"), "Start date")
+        end_date, end_date_obj, end_err = _parse_optional_date(request.form.get("end_date"), "End date")
+        veterinarian = (request.form.get("veterinarian") or "").strip()
+        notes = (request.form.get("notes") or "").strip()
 
-        conn.execute("""
-            INSERT INTO medications
-            (
+        form_data = {
+            "medicine_name": medicine_name,
+            "dosage": dosage,
+            "start_date": start_date,
+            "end_date": end_date,
+            "veterinarian": veterinarian,
+            "notes": notes,
+        }
+
+        error = err or start_err or end_err
+        if not error and start_date_obj and end_date_obj and end_date_obj < start_date_obj:
+            error = "End date cannot be earlier than the start date."
+
+        if not error:
+            conn.execute("""
+                INSERT INTO medications
+                (
+                    pet_id,
+                    medicine_name,
+                    dosage,
+                    start_date,
+                    end_date,
+                    veterinarian,
+                    notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
                 pet_id,
                 medicine_name,
                 dosage,
@@ -574,26 +689,32 @@ def pet_medications(pet_id):
                 end_date,
                 veterinarian,
                 notes
+            ))
+
+            conn.commit()
+            conn.close()
+
+            return redirect(
+                url_for(
+                    "pet_medications",
+                    pet_id=pet_id
+                )
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (
-            pet_id,
-            medicine_name,
-            dosage,
-            start_date,
-            end_date,
-            veterinarian,
-            notes
-        ))
 
-        conn.commit()
-
-    # Get medication records for this pet
+    # Get medication records for this pet (deduplicate exact duplicates in UI without modifying DB)
     records = conn.execute("""
-        SELECT *
-        FROM medications
-        WHERE pet_id = ?
-        ORDER BY id DESC
+        SELECT id, pet_id, medicine_name, dosage, start_date, end_date, veterinarian, notes
+        FROM (
+            SELECT *,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY pet_id, medicine_name, dosage, start_date, end_date, veterinarian, notes
+                       ORDER BY id ASC
+                   ) AS rn
+            FROM medications
+            WHERE pet_id = ?
+        ) deduped
+        WHERE rn = 1
+        ORDER BY NULLIF(start_date, '') DESC NULLS LAST, id DESC
     """, (pet_id,)).fetchall()
 
     conn.close()
@@ -601,8 +722,10 @@ def pet_medications(pet_id):
     return render_template(
         "pet_medications.html",
         pet=pet,
-        records=records
-    )
+        records=records,
+        error=error,
+        form_data=form_data
+    ), (400 if error else 200)
 
 # -----------------------------
 # PET HEALTH RECORDS
@@ -623,46 +746,68 @@ def pet_health_records(pet_id):
         conn.close()
         return "Pet not found", 404
 
+    error = None
+    form_data = {}
+
     # Add health record
     if request.method == "POST":
 
-        record_type = request.form["record_type"]
-        record_date = request.form["record_date"]
-        description = request.form.get("description", "")
-        veterinarian = request.form.get("veterinarian", "")
-        notes = request.form.get("notes", "")
+        record_type, err = _require_text(request.form.get("record_type"), "Record type")
+        record_date, _, date_err = _parse_required_date(request.form.get("record_date"), "Record date")
+        description = (request.form.get("description") or "").strip()
+        veterinarian = (request.form.get("veterinarian") or "").strip()
+        notes = (request.form.get("notes") or "").strip()
 
-        conn.execute("""
-            INSERT INTO health_records
-            (
+        form_data = {
+            "record_type": record_type,
+            "record_date": record_date,
+            "description": description,
+            "veterinarian": veterinarian,
+            "notes": notes,
+        }
+
+        error = err or date_err
+
+        if not error:
+            conn.execute("""
+                INSERT INTO health_records
+                (
+                    pet_id,
+                    record_type,
+                    record_date,
+                    description,
+                    veterinarian,
+                    notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
                 pet_id,
                 record_type,
                 record_date,
                 description,
                 veterinarian,
                 notes
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            pet_id,
-            record_type,
-            record_date,
-            description,
-            veterinarian,
-            notes
-        ))
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
+            conn.close()
 
-        return redirect(url_for("pet_health_records", pet_id=pet_id))
+            return redirect(url_for("pet_health_records", pet_id=pet_id))
 
-    # Get health records for this pet
+    # Get health records for this pet (deduplicate exact duplicates in UI without modifying DB)
     records = conn.execute("""
-        SELECT *
-        FROM health_records
-        WHERE pet_id = ?
-        ORDER BY id DESC
+        SELECT id, pet_id, record_type, record_date, description, veterinarian, notes
+        FROM (
+            SELECT *,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY pet_id, record_type, record_date, description, veterinarian, notes
+                       ORDER BY id ASC
+                   ) AS rn
+            FROM health_records
+            WHERE pet_id = ?
+        ) deduped
+        WHERE rn = 1
+        ORDER BY NULLIF(record_date, '') DESC NULLS LAST, id DESC
     """, (pet_id,)).fetchall()
 
     conn.close()
@@ -670,8 +815,10 @@ def pet_health_records(pet_id):
     return render_template(
         "pet_health_records.html",
         pet=pet,
-        records=records
-    )
+        records=records,
+        error=error,
+        form_data=form_data
+    ), (400 if error else 200)
 # -----------------------------
 # PET TREATMENT HISTORY
 # -----------------------------
@@ -691,48 +838,61 @@ def pet_treatments(pet_id):
         conn.close()
         return "Pet not found", 404
 
+    error = None
+    form_data = {}
+
     # Add treatment
     if request.method == "POST":
 
-        treatment_name = request.form["treatment_name"]
-        treatment_date = request.form["treatment_date"]
-        veterinarian = request.form.get("veterinarian", "")
-        notes = request.form.get("notes", "")
+        treatment_name, err = _require_text(request.form.get("treatment_name"), "Treatment name")
+        treatment_date, _, date_err = _parse_required_date(request.form.get("treatment_date"), "Treatment date")
+        veterinarian = (request.form.get("veterinarian") or "").strip()
+        notes = (request.form.get("notes") or "").strip()
 
-        conn.execute("""
-            INSERT INTO treatments
-            (
+        form_data = {
+            "treatment_name": treatment_name,
+            "treatment_date": treatment_date,
+            "veterinarian": veterinarian,
+            "notes": notes,
+        }
+
+        error = err or date_err
+
+        if not error:
+            conn.execute("""
+                INSERT INTO treatments
+                (
+                    pet_id,
+                    treatment_name,
+                    treatment_date,
+                    veterinarian,
+                    notes
+                )
+                VALUES (?, ?, ?, ?, ?)
+            """, (
                 pet_id,
                 treatment_name,
                 treatment_date,
                 veterinarian,
                 notes
-            )
-            VALUES (?, ?, ?, ?, ?)
-        """, (
-            pet_id,
-            treatment_name,
-            treatment_date,
-            veterinarian,
-            notes
-        ))
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
+            conn.close()
 
-        return redirect(
-            url_for(
-                "pet_treatments",
-                pet_id=pet_id
+            return redirect(
+                url_for(
+                    "pet_treatments",
+                    pet_id=pet_id
+                )
             )
-        )
 
     # Get treatment records for this pet
     records = conn.execute("""
         SELECT *
         FROM treatments
         WHERE pet_id = ?
-        ORDER BY id DESC
+        ORDER BY NULLIF(treatment_date, '') DESC NULLS LAST, id DESC
     """, (pet_id,)).fetchall()
 
     conn.close()
@@ -740,8 +900,10 @@ def pet_treatments(pet_id):
     return render_template(
         "treatments.html",
         pet=pet,
-        records=records
-    )
+        records=records,
+        error=error,
+        form_data=form_data
+    ), (400 if error else 200)
 
 # -----------------------------
 # ESP32 ACTIVITY API

@@ -553,7 +553,7 @@
                 <div class="qr-pet-item">
 
                     <img
-                        src="{{ url_for('static', filename='qrcodes/' + pet.pet_id + '.png') }}"
+                        src="{{ url_for('pet_qr', pet_id=pet.pet_id) }}"
                         class="qr-image"
                         alt="QR code for {{ pet.name }}">
 
